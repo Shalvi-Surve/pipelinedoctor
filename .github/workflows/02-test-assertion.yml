@@ -1,0 +1,20 @@
+name: "02 - Test Assertion Failure"
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main", "master"]
+
+jobs:
+  test-failure:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Run deliberately failing assertion
+        run: |
+          python - <<'PY'
+          expected = 10
+          actual = 7
+          assert actual == expected, f"Expected {expected}, got {actual}"
+          PY
