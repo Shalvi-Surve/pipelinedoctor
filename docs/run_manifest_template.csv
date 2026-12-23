@@ -1,1 +1,1 @@
-repository,run_id,workflow_name,job_name,step_name,conclusion,log_archive,run_date,log_status,label,decisive_line_numbers,notes
+﻿repository,run_id,job_id,workflow_name,job_name,step_name,conclusion,log_archive,log_member,run_date,log_status,label,decisive_line_numbers,notes
