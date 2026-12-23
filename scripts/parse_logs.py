@@ -6,6 +6,7 @@ from pathlib import Path
 import argparse
 import csv
 import re
+import sys
 import zipfile
 
 
@@ -54,39 +55,14 @@ DIAGNOSTIC_SIGNALS = re.compile(
     r")"
 )
 
+SUPPORTED_EXTENSIONS = (".txt", ".log", ".json", ".out")
+
 
 def redact(text):
     """Redact common secret-like values."""
     for pattern, replacement in SECRET_PATTERNS:
         text = pattern.sub(replacement, text)
     return text
-
-
-def read_zip(path):
-    """Read relevant text log files, excluding GitHub system metadata."""
-    with zipfile.ZipFile(path) as zf:
-        for name in zf.namelist():
-
-            if name.endswith("/"):
-                continue
-
-            # system.txt contains runner/job metadata, not step diagnostics.
-            if Path(name).name.lower() == "system.txt":
-                continue
-
-            if not name.lower().endswith(
-                (".txt", ".log", ".json", ".out")
-            ):
-                continue
-
-            try:
-                raw = zf.read(name).decode(
-                    "utf-8", errors="replace"
-                )
-            except Exception:
-                continue
-
-            yield name, raw
 
 
 def classify_signal(line):
@@ -113,33 +89,82 @@ def group_hits(hits, max_gap=4):
     return groups
 
 
-def main():
-    ap = argparse.ArgumentParser()
+def read_zip(path, stats):
+    """Read supported text logs, excluding GitHub system metadata."""
 
-    ap.add_argument(
+    with zipfile.ZipFile(path) as archive:
+        for name in archive.namelist():
+
+            if name.endswith("/"):
+                continue
+
+            if Path(name).name.lower() == "system.txt":
+                continue
+
+            if not name.lower().endswith(SUPPORTED_EXTENSIONS):
+                stats["unsupported_members"] += 1
+                continue
+
+            try:
+                raw = archive.read(name).decode(
+                    "utf-8",
+                    errors="replace"
+                )
+            except (OSError, RuntimeError, KeyError, zipfile.BadZipFile):
+                stats["unreadable_members"] += 1
+                print(
+                    f"WARNING: Could not read member "
+                    f"'{name}' in '{path.name}'.",
+                    file=sys.stderr,
+                )
+                continue
+
+            yield name, raw
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Extract redacted diagnostic evidence from GitHub Actions logs."
+    )
+
+    parser.add_argument(
         "--input",
         required=True,
         help="Directory containing downloaded GitHub log ZIPs",
     )
 
-    ap.add_argument(
+    parser.add_argument(
         "--output",
         required=True,
         help="Output directory",
     )
 
-    args = ap.parse_args()
+    args = parser.parse_args()
 
     src = Path(args.input)
     out = Path(args.output)
+
+    if not src.exists() or not src.is_dir():
+        parser.error(f"Input directory does not exist: {src}")
+
+    archives = sorted(src.glob("*.zip"))
+
+    if not archives:
+        parser.error(f"No ZIP archives found in input directory: {src}")
+
     out.mkdir(parents=True, exist_ok=True)
 
     rows = []
-    archives = sorted(src.glob("*.zip"))
+    stats = {
+        "evidence_groups": 0,
+        "unreadable_archives": 0,
+        "unreadable_members": 0,
+        "unsupported_members": 0,
+    }
 
-    for archive in archives:
+    for archive_path in archives:
         try:
-            for member, raw in read_zip(archive):
+            for member, raw in read_zip(archive_path, stats):
                 lines = raw.splitlines()
 
                 hits = [
@@ -158,7 +183,7 @@ def main():
                     )
 
                     rows.append({
-                        "archive": archive.name,
+                        "archive": archive_path.name,
                         "member": member,
                         "source_line": group[0] + 1,
                         "evidence_type": "DIAGNOSTIC_SIGNAL",
@@ -167,9 +192,19 @@ def main():
                         "file_line_count": len(lines),
                     })
 
-        except zipfile.BadZipFile:
+                    stats["evidence_groups"] += 1
+
+        except (zipfile.BadZipFile, OSError, RuntimeError) as error:
+            stats["unreadable_archives"] += 1
+
+            print(
+                f"WARNING: Could not process archive "
+                f"'{archive_path.name}': {error}",
+                file=sys.stderr,
+            )
+
             rows.append({
-                "archive": archive.name,
+                "archive": archive_path.name,
                 "member": "",
                 "source_line": "",
                 "evidence_type": "UNREADABLE_ARCHIVE",
@@ -177,8 +212,6 @@ def main():
                 "excerpt_redacted": "UNREADABLE_OR_INVALID_ZIP",
                 "file_line_count": "",
             })
-
-    output = out / "evidence_inventory.csv"
 
     fieldnames = [
         "archive",
@@ -190,15 +223,22 @@ def main():
         "file_line_count",
     ]
 
+    output = out / "evidence_inventory.csv"
+
     with output.open(
-        "w", newline="", encoding="utf-8"
-    ) as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        "w",
+        newline="",
+        encoding="utf-8"
+    ) as file:
+        writer = csv.DictWriter(file, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
 
     print(f"Archives found: {len(archives)}")
-    print(f"Evidence groups: {len(rows)}")
+    print(f"Evidence groups: {stats['evidence_groups']}")
+    print(f"Unreadable archives: {stats['unreadable_archives']}")
+    print(f"Unreadable log members: {stats['unreadable_members']}")
+    print(f"Unsupported log members: {stats['unsupported_members']}")
     print(f"Output: {output}")
 
 
