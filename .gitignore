@@ -1,4 +1,13 @@
+# Downloaded workflow logs and generated data
 data/raw/
 data/processed/
+
+# Python-generated files
 __pycache__/
+*.py[cod]
+
+# Local virtual environments
 .venv/
+
+# Local folder-tree snapshot
+output.txt
